@@ -70,7 +70,6 @@ void RGBController_LogitechG735::SetupZones()
     earcups_zone.leds_min   = 2;
     earcups_zone.leds_max   = 2;
     earcups_zone.leds_count = 2;
-    earcups_zone.matrix_map = nullptr;
     zones.push_back(earcups_zone);
 
     led zone1_led;
