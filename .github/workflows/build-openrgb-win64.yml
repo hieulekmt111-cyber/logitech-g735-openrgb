@@ -1,0 +1,105 @@
+name: Build Custom OpenRGB (Win64 Qt6)
+
+on:
+  push:
+    branches: [ main ]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-win64:
+    runs-on: windows-2022
+    env:
+      OPENRGB_COMMIT: 8e16de27858cf2be6af54a33ce003df74cb9fd3e
+      QT_VERSION: 6.8.3
+
+    steps:
+      - name: Checkout patch repo
+        uses: actions/checkout@v4
+        with:
+          path: patch-repo
+
+      - name: Checkout OpenRGB at exact commit
+        shell: bash
+        run: |
+          git clone --filter=blob:none https://github.com/CalcProgrammer1/OpenRGB.git openrgb
+          cd openrgb
+          git checkout ${{ env.OPENRGB_COMMIT }}
+
+      - name: Apply custom device patches (Hi75C + Monka 3075 Pro V2 + Logitech G735)
+        shell: bash
+        run: |
+          python patch-repo/apply_patches.py openrgb
+          cd openrgb
+          git status --short
+          git add Controllers/LogitechController/LogitechG735Controller
+          git diff HEAD > ../openrgb-combined-hi75c-monka-g735.patch
+
+      - name: Install Qt ${{ env.QT_VERSION }} (MSVC 2022 64-bit)
+        uses: jurplel/install-qt-action@v4
+        with:
+          version: ${{ env.QT_VERSION }}
+          host: windows
+          target: desktop
+          arch: win64_msvc2022_64
+          modules: qt5compat
+
+      - name: Install jom
+        shell: pwsh
+        run: choco install jom -y --no-progress
+
+      - name: Setup MSVC 2022 x64 environment
+        uses: ilammy/msvc-dev-cmd@v1
+        with:
+          arch: x64
+
+      - name: Build OpenRGB (Release x64)
+        shell: cmd
+        working-directory: openrgb
+        run: |
+          qmake OpenRGB.pro CONFIG-=debug_and_release CONFIG+=release
+          jom -j%NUMBER_OF_PROCESSORS%
+
+      - name: Verify binary and generate checksums
+        shell: pwsh
+        run: |
+          $exe = "openrgb\release\OpenRGB.exe"
+          if (!(Test-Path $exe)) { throw "OpenRGB.exe not found!" }
+          $hash = (Get-FileHash $exe -Algorithm SHA256).Hash
+          $size = (Get-Item $exe).Length
+          Write-Host "Built OpenRGB.exe: $size bytes, SHA256=$hash"
+          $bytes = [System.IO.File]::ReadAllBytes((Resolve-Path $exe))
+          $ascii = [System.Text.Encoding]::ASCII.GetString($bytes)
+          foreach ($needle in @("Logitech G735 Gaming Headset", "LEOBOG Hi75C", "Monka 3075 Pro V2")) {
+            if (!$ascii.Contains($needle)) { throw "Missing expected string: $needle" }
+            Write-Host "Verified string: $needle"
+          }
+          New-Item -ItemType Directory -Force -Path dist | Out-Null
+          Copy-Item $exe dist\OpenRGB.exe
+          Copy-Item openrgb-combined-hi75c-monka-g735.patch dist\openrgb-combined-hi75c-monka-g735.patch
+          "$hash  OpenRGB.exe" | Out-File -Encoding ascii dist\SHA256SUMS.txt
+
+      - name: Upload build artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: OpenRGB-Win64-Hi75C-Monka-G735
+          path: dist/
+
+      - name: Publish GitHub Release
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $tag = "v1.1-hi75c-monka-g735"
+          cmd /c "gh release view $tag >nul 2>&1"
+          if ($LASTEXITCODE -eq 0) {
+            gh release delete $tag --yes --cleanup-tag
+          }
+          gh release create $tag `
+            dist\OpenRGB.exe `
+            dist\SHA256SUMS.txt `
+            dist\openrgb-combined-hi75c-monka-g735.patch `
+            --title "OpenRGB v1.1 Custom (Hi75C + Monka 3075 Pro V2 + Logitech G735)" `
+            --notes "Built from OpenRGB commit 8e16de27 with MSVC 2022 + Qt 6.8.3 (x64). Includes LEOBOG Hi75C, Monka 3075 Pro V2, and Logitech G735 LIGHTSPEED Gaming Headset support."
